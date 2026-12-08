@@ -486,6 +486,8 @@ router.patch('/bms/:id', wrap(async (req, res) => {
   const f = pickFields(req.body, ['name', 'profile_id']);
   res.json(await patch('bms', req.params.id, f));
 }));
+// busca de novo no Face os últimos N dias das contas da BM e reenvia ao Andrômeda os dias que mudaram
+router.post('/bms/:id/backfill', wrap(async (req, res) => res.json(await collector.backfillBm(+req.params.id, req.body.days || 45))));
 router.delete('/bms/:id', wrap(async (req, res) => {
   await db.query('UPDATE ad_accounts SET bm_id = NULL WHERE bm_id = $1', [req.params.id]);
   await db.query('DELETE FROM bms WHERE id = $1', [req.params.id]);
@@ -556,6 +558,7 @@ router.post('/bms/connect', wrap(async (req, res) => {
   }
   const enc = encrypt(token);
   const out = [];
+  const bmIds = [];
   for (const [metaId, g] of Object.entries(groups)) {
     const { rows } = await db.query(
       `INSERT INTO bms (meta_id, name, token_enc, token_ok, last_error, profile_id) VALUES ($1,$2,$3,true,NULL,$4)
@@ -569,8 +572,10 @@ router.post('/bms/connect', wrap(async (req, res) => {
         [a.id, rows[0].id, a.name, a.account_status, a.disable_reason, a.currency, a.timezone_name, a.spend_cap, a.amount_spent, a.funding_label]);
     }
     out.push({ bm: g.name, accounts: g.accs.map(a => a.name) });
+    bmIds.push(rows[0].id);
   }
-  collector.collect().catch(() => {});
+  // primeiro a leitura de hoje; depois busca os dias passados dessas contas (se já rodavam fora do Argos)
+  collector.collect().catch(() => {}).finally(async () => { for (const id of bmIds) await collector.backfillBm(id).catch(() => {}); });
   res.json({ ok: true, user: me.name, bms: out, warning: DEMO() ? 'O Argos está em modo demonstração: desligue DEMO_MODE pra ver os dados reais.' : null });
 }));
 
