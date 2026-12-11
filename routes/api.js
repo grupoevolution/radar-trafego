@@ -28,6 +28,37 @@ const dayParam = (v, def) => (T.isDay(v) ? v : def);
 const bmParam = v => (Number(v) > 0 ? Number(v) : null);
 const DEMO = () => process.env.DEMO_MODE === '1';
 
+// ── Mapa campanha → BM → pixels (11/12) ─────────────────────────────────
+// O app de membros pergunta isto pra mandar a venda da Stripe pro pixel da BM
+// de onde o lead veio (utm_campaign={{campaign.id}} do link). Pixels de cada
+// conta vêm do Face e ficam 6h em memória (poucas chamadas).
+let _pxCache = { at: 0, val: null };
+router.get('/claude/pixel-map', requireClaude, wrap(async (req, res) => {
+  if (_pxCache.val && Date.now() - _pxCache.at < 6 * 3600e3 && req.query.fresh !== '1') return res.json(_pxCache.val);
+  const { rows: camps } = await db.query(
+    `SELECT c.id, b.id AS bm FROM campaigns c JOIN ad_accounts a ON a.id = c.account_id JOIN bms b ON b.id = a.bm_id`);
+  const { rows: bms } = await db.query('SELECT id, name, token_enc FROM bms WHERE token_enc IS NOT NULL ORDER BY id');
+  const { decrypt } = require('../lib/crypto');
+  const out = { campaigns: {}, bms: [] };
+  for (const c of camps) out.campaigns[c.id] = c.bm;
+  for (const bm of bms) {
+    const pixels = new Map();
+    try {
+      const token = decrypt(bm.token_enc);
+      const { rows: accs } = await db.query('SELECT id FROM ad_accounts WHERE bm_id = $1', [bm.id]);
+      for (const a of accs) {
+        try {
+          const list = await meta.all(`/${a.id}/adspixels`, token, { fields: 'id,name' }, 50, 50);
+          for (const p of list) pixels.set(String(p.id), p.name || '');
+        } catch (_) {}
+      }
+    } catch (_) {}
+    out.bms.push({ id: bm.id, name: bm.name, pixels: [...pixels].map(([id, name]) => ({ id, name })) });
+  }
+  _pxCache = { at: Date.now(), val: out };
+  res.json(out);
+}));
+
 // ── login ────────────────────────────────────────────────────────────────
 const tries = new Map();
 router.post('/login', wrap(async (req, res) => {
