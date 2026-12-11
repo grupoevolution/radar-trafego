@@ -33,8 +33,9 @@ const DEMO = () => process.env.DEMO_MODE === '1';
 // de onde o lead veio (utm_campaign={{campaign.id}} do link). Pixels de cada
 // conta vêm do Face e ficam 6h em memória (poucas chamadas).
 let _pxCache = { at: 0, val: null };
-router.get('/claude/pixel-map', requireClaude, wrap(async (req, res) => {
-  if (_pxCache.val && Date.now() - _pxCache.at < 6 * 3600e3 && req.query.fresh !== '1') return res.json(_pxCache.val);
+router.get('/claude/pixel-map', requireClaude, wrap(async (req, res) => res.json(await pixelMap(req.query.fresh === '1'))));
+async function pixelMap(fresh) {
+  if (_pxCache.val && Date.now() - _pxCache.at < 6 * 3600e3 && !fresh) return _pxCache.val;
   const { rows: camps } = await db.query(
     `SELECT c.id, b.id AS bm FROM campaigns c JOIN ad_accounts a ON a.id = c.account_id JOIN bms b ON b.id = a.bm_id`);
   const { rows: bms } = await db.query('SELECT id, name, token_enc FROM bms WHERE token_enc IS NOT NULL ORDER BY id');
@@ -56,7 +57,45 @@ router.get('/claude/pixel-map', requireClaude, wrap(async (req, res) => {
     out.bms.push({ id: bm.id, name: bm.name, pixels: [...pixels].map(([id, name]) => ({ id, name })) });
   }
   _pxCache = { at: Date.now(), val: out };
-  res.json(out);
+  return out;
+}
+
+// ── Envio de evento pro pixel COM A CHAVE DA BM (11/12) ──────────────────
+// O app de membros não precisa de token por pixel: manda o evento pra cá e o
+// Argos envia com a chave da BM (a chave nunca sai do Argos).
+async function bmToken(bmId) {
+  const { rows: [bm] } = await db.query('SELECT token_enc FROM bms WHERE id = $1', [bmId]);
+  if (!bm || !bm.token_enc) throw bad('BM sem chave');
+  return require('../lib/crypto').decrypt(bm.token_enc);
+}
+router.post('/claude/capi', requireClaude, wrap(async (req, res) => {
+  const { bm_id, pixel_id, data, test_event_code } = req.body || {};
+  if (!/^\d{5,32}$/.test(String(pixel_id || '')) || !Array.isArray(data) || !data.length || data.length > 50) throw bad('pedido inválido');
+  const token = await bmToken(Number(bm_id));
+  try {
+    const r = await meta.call('POST', `/${pixel_id}/events`, token, { data, test_event_code: test_event_code || undefined }, 1);
+    res.json({ ok: true, received: r.events_received || 0 });
+  } catch (e) { res.json({ ok: false, error: e.message }); }
+}));
+// teste: 1 evento de TESTE (só aparece em "Eventos de teste", não conta) em cada pixel de cada BM
+router.post('/claude/pixel-test', requireClaude, wrap(async (req, res) => {
+  const code = String((req.body && req.body.code) || 'TEST' + Date.now().toString().slice(-6));
+  const { rows: bms } = await db.query('SELECT id, name FROM bms WHERE token_enc IS NOT NULL ORDER BY id');
+  const map = await pixelMap(false);
+  const out = [];
+  for (const bm of bms) {
+    const pixels = ((map && map.bms.find(b => b.id === bm.id)) || {}).pixels || [];
+    let token; try { token = await bmToken(bm.id); } catch (e) { out.push({ bm: bm.name, error: e.message }); continue; }
+    for (const p of pixels) {
+      try {
+        const r = await meta.call('POST', `/${p.id}/events`, token, { test_event_code: code, data: [{
+          event_name: 'PageView', event_time: Math.floor(Date.now() / 1000), action_source: 'website',
+          event_source_url: 'https://m.membrosvips.com/', user_data: { client_ip_address: '177.0.0.1', client_user_agent: 'teste-argos' } }] }, 1);
+        out.push({ bm: bm.name, pixel: p.id, name: p.name, ok: true, received: r.events_received || 0 });
+      } catch (e) { out.push({ bm: bm.name, pixel: p.id, name: p.name, ok: false, error: e.message }); }
+    }
+  }
+  res.json({ code, results: out });
 }));
 
 // ── login ────────────────────────────────────────────────────────────────
