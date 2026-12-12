@@ -45,6 +45,7 @@ const I = {
   pause: '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  archive: '<path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',
   chev: '<path d="M6 9l6 6 6-6"/>',
   flag: '<path d="M5 21V4M5 4h11l-2.5 4L16 12H5"/>',
@@ -853,9 +854,11 @@ async function viewContas() {
   topRight(`<button class="chip" data-act="newProfile">${ic('plus')}Novo perfil</button><button class="chip" data-go="int">${ic('plug')}Conectar BM</button>`);
   const vault = d.profiles.find(p => p.role === 'cofre');
   const ops = d.profiles.filter(p => p.role !== 'cofre');
-  const bmsOf = pid => d.bms.filter(b => b.profile_id === pid);
+  const archived = d.bms.filter(b => b.archived_at);
+  const liveBms = d.bms.filter(b => !b.archived_at);
+  const bmsOf = pid => liveBms.filter(b => b.profile_id === pid);
   const accsOf = bid => d.accounts.filter(a => a.bm_id === bid);
-  const loose = d.bms.filter(b => !b.profile_id || !d.profiles.find(p => p.id === b.profile_id && p.role !== 'cofre'));
+  const loose = liveBms.filter(b => !b.profile_id || !d.profiles.find(p => p.id === b.profile_id && p.role !== 'cofre'));
   const accHtml = a => {
     const st = a.is_reserve && a.account_status === 1 ? ['info', 'Reserva'] : ACC_ST(a.account_status);
     const dead = st[0] === 'bad';
@@ -867,10 +870,12 @@ async function viewContas() {
   const profCard = p => `<div class="card prof" data-drop="${p.id}"><div class="prof-h" data-act="editProfile" data-id="${p.id}"><div class="avatar">${esc(initials(p.name))}</div><div><div style="font-weight:600">${esc(p.name)}</div><div class="faint" style="font-size:11.5px">${bmsOf(p.id).length} BMs · ${bmsOf(p.id).reduce((s, b) => s + accsOf(b.id).length, 0)} contas</div></div><span class="pill p-${p.status === 'ativo' ? 'good' : p.status === 'caiu' ? 'bad' : 'warn'}" style="margin-left:auto">${p.status === 'ativo' ? 'Ativo' : p.status === 'caiu' ? 'Caiu' : 'Pediu verificação'}</span></div>${bmsOf(p.id).map(bmHtml).join('') || '<div class="bm faint" style="font-size:12.5px">Nenhuma BM. Arraste uma BM pra cá (ou toque nela e escolha este perfil).</div>'}</div>`;
   $('#view').innerHTML = `
   <div class="vault"><div class="ico-box ib-gold">${ic('lock')}</div>
-    <div style="flex:1;min-width:200px"><div class="eyebrow">Perfil cofre · não usar pra anunciar</div>${vault ? `<h3>${esc(vault.name)}</h3><div class="muted" style="font-size:12.5px">Admin de todas as ${d.bms.length} BMs${vault.last_used_at ? ' · último uso ' + ago(vault.last_used_at) : ''}</div>` : `<h3>Nenhum perfil cofre ainda</h3><div class="muted" style="font-size:12.5px">Crie um perfil que fica admin de todas as BMs e nunca anuncia.</div>`}</div>
+    <div style="flex:1;min-width:200px"><div class="eyebrow">Perfil cofre · não usar pra anunciar</div>${vault ? `<h3>${esc(vault.name)}</h3><div class="muted" style="font-size:12.5px">Admin de todas as ${liveBms.length} BMs${vault.last_used_at ? ' · último uso ' + ago(vault.last_used_at) : ''}</div>` : `<h3>Nenhum perfil cofre ainda</h3><div class="muted" style="font-size:12.5px">Crie um perfil que fica admin de todas as BMs e nunca anuncia.</div>`}</div>
     ${vault ? `<span class="pill p-${vault.status === 'ativo' ? 'good' : 'bad'}">${vault.status === 'ativo' ? 'Seguro' : 'Atenção'}</span><button class="btn sm" data-act="editProfile" data-id="${vault.id}">${ic('edit')}Editar</button>` : `<button class="btn sm primary" data-act="newProfile" data-role="cofre">${ic('plus')}Criar perfil cofre</button>`}
     <button class="btn sm" data-act="fall">${ic('alert')}Uma conta caiu</button></div>
   ${ops.length || loose.length ? `<div class="profiles">${ops.map(profCard).join('')}${loose.length ? `<div class="card prof" data-drop=""><div class="prof-h"><div class="avatar">?</div><div><div style="font-weight:600">BMs sem perfil</div><div class="faint" style="font-size:11.5px">Arraste a BM até um perfil</div></div></div>${loose.map(bmHtml).join('')}</div>` : ''}</div>` : `<div class="card"><div class="empty">${ic('tree')}Conecte a primeira BM em Conexões e depois distribua entre os perfis.</div></div>`}
+  ${archived.length ? `<div class="card"><div class="card-h"><h3>BMs arquivadas</h3><span class="hint">Não são mais lidas no Face e não aparecem nos filtros. O histórico de gasto e vendas continua guardado</span></div>
+    <div class="card-b rows">${archived.map(b => { const n = accsOf(b.id).length; return `<div class="row"><div class="ico-box ib-info">${ic('bm')}</div><div><div class="t">${esc(b.name)}</div><div class="d">${n} ${n === 1 ? 'conta' : 'contas'} · arquivada ${ago(b.archived_at)}</div></div><button class="btn sm right" data-act="unarchiveBm" data-id="${b.id}">${ic('undo')}Reativar</button></div>`; }).join('')}</div></div>` : ''}
   <div class="grid g-2e">
     <div class="card"><div class="card-h"><h3>Segurança da estrutura</h3></div><div class="card-b rows">${d.checks.map(c => `<div class="row"><div class="ico-box ib-${c.ok ? 'good' : 'warn'}">${ic(c.ok ? 'check' : 'alert')}</div><div><div class="t">${esc(c.title)}</div><div class="d">${esc(c.detail)}</div></div></div>`).join('')}</div></div>
     <div class="card"><div class="card-h"><h3>Domínios</h3><span class="hint">Se um domínio for marcado, todas as contas que usam ele caem juntas</span><button class="right btn sm" data-act="newDomain">${ic('plus')}Adicionar</button></div>
@@ -1244,10 +1249,19 @@ const ACT = {
     sheet({ title: esc(b.name), body: `${b.last_error ? `<p class="down">Último erro: ${esc(b.last_error)}</p>` : `<p>Última leitura ${ago(b.last_sync_at)}.</p>`}
       <div class="field"><label for="bN">Nome</label><input id="bN" name="name" value="${esc(b.name)}"></div>
       <div class="field"><label for="bP">Perfil que administra (onde você mexe)</label><select id="bP" name="profile_id"><option value="">Nenhum</option>${ST_DATA.profiles.filter(p => p.role !== 'cofre').map(p => `<option value="${p.id}" ${b.profile_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
-      <button class="btn sm danger" type="button" id="delB">${ic('trash')}Remover BM do Argos</button>`,
+      <p class="faint" style="font-size:12.5px">BM que caiu ou que você não usa mais: arquive. O Argos para de ler ela no Face e ela some dos filtros e listas; o gasto e as vendas antigas continuam guardados. Dá pra reativar quando quiser.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" type="button" id="arcB">${ic('archive')}Arquivar BM</button>
+      <button class="btn sm danger" type="button" id="delB">${ic('trash')}Remover de vez</button></div>`,
       ok: 'Salvar', onOk: async v => { await api('/bms/' + b.id, { method: 'PATCH', body: { name: v.name, profile_id: v.profile_id ? +v.profile_id : null } }); go('contas'); } });
-    $('#delB').onclick = async () => { await api('/bms/' + b.id, { method: 'DELETE' }); $('#sheet').hidden = true; go('contas'); };
+    $('#arcB').onclick = async () => { await api('/bms/' + b.id + '/archive', { method: 'POST' }); $('#sheet').hidden = true; toast(`${b.name} arquivada`); await loadBms(); go('contas'); };
+    // remover de vez pede 2 toques (apaga a BM e a chave; as contas ficam "sem BM" no histórico)
+    $('#delB').onclick = async e => {
+      const btn = e.currentTarget;
+      if (!btn.dataset.sure) { btn.dataset.sure = '1'; btn.innerHTML = `${ic('alert')}Toque de novo pra apagar (perde o nome da BM no histórico)`; return; }
+      await api('/bms/' + b.id, { method: 'DELETE' }); $('#sheet').hidden = true; await loadBms(); go('contas');
+    };
   },
+  async unarchiveBm(el) { await api('/bms/' + el.dataset.id + '/unarchive', { method: 'POST' }); toast('BM reativada: volta a ser lida na próxima leitura'); await loadBms(); go('contas'); },
   editAcc(el) {
     const a = ST_DATA.accounts.find(x => x.id === el.dataset.id);
     sheet({ title: esc(a.name), body: `<p class="num">${esc(a.id)} · ${ACC_ST(a.account_status)[1]}${a.funding_label ? ' · Face: ' + esc(a.funding_label) : ''}</p>

@@ -38,7 +38,7 @@ async function pixelMap(fresh) {
   if (_pxCache.val && Date.now() - _pxCache.at < 6 * 3600e3 && !fresh) return _pxCache.val;
   const { rows: camps } = await db.query(
     `SELECT c.id, b.id AS bm FROM campaigns c JOIN ad_accounts a ON a.id = c.account_id JOIN bms b ON b.id = a.bm_id`);
-  const { rows: bms } = await db.query('SELECT id, name, token_enc FROM bms WHERE token_enc IS NOT NULL ORDER BY id');
+  const { rows: bms } = await db.query('SELECT id, name, token_enc FROM bms WHERE token_enc IS NOT NULL AND archived_at IS NULL ORDER BY id');
   const { decrypt } = require('../lib/crypto');
   const out = { campaigns: {}, bms: [] };
   for (const c of camps) out.campaigns[c.id] = c.bm;
@@ -80,7 +80,7 @@ router.post('/claude/capi', requireClaude, wrap(async (req, res) => {
 // teste: 1 evento de TESTE (só aparece em "Eventos de teste", não conta) em cada pixel de cada BM
 router.post('/claude/pixel-test', requireClaude, wrap(async (req, res) => {
   const code = String((req.body && req.body.code) || 'TEST' + Date.now().toString().slice(-6));
-  const { rows: bms } = await db.query('SELECT id, name FROM bms WHERE token_enc IS NOT NULL ORDER BY id');
+  const { rows: bms } = await db.query('SELECT id, name FROM bms WHERE token_enc IS NOT NULL AND archived_at IS NULL ORDER BY id');
   const map = await pixelMap(false);
   const out = [];
   for (const bm of bms) {
@@ -309,7 +309,8 @@ router.post('/objects/campaign/:id/budget', wrap(async (req, res) => {
 router.get('/bms/list', wrap(async (req, res) => {
   const { rows } = await db.query(`
     SELECT b.id, b.name, COUNT(a.id) FILTER (WHERE a.account_status = 1)::int active, COUNT(a.id)::int total
-    FROM bms b LEFT JOIN ad_accounts a ON a.bm_id = b.id GROUP BY b.id ORDER BY b.name`);
+    FROM bms b LEFT JOIN ad_accounts a ON a.bm_id = b.id
+    WHERE b.archived_at IS NULL OR $1::boolean GROUP BY b.id ORDER BY b.name`, [req.query.all === '1']);
   res.json(rows);
 }));
 
@@ -512,13 +513,16 @@ router.get('/structure', wrap(async (req, res) => {
   const day = T.today();
   const [{ rows: profiles }, { rows: bms }, { rows: accs }, { rows: domains }] = await Promise.all([
     db.query('SELECT * FROM profiles ORDER BY (role = \'cofre\') DESC, id'),
-    db.query(`SELECT id, meta_id, name, profile_id, token_ok, last_error, last_sync_at, (token_enc IS NOT NULL OR meta_id LIKE 'demo_%') AS has_token FROM bms ORDER BY id`),
+    db.query(`SELECT id, meta_id, name, profile_id, token_ok, last_error, last_sync_at, archived_at, (token_enc IS NOT NULL OR meta_id LIKE 'demo_%') AS has_token FROM bms ORDER BY id`),
     db.query(`SELECT a.*, COALESCE(f.spend,0)::float spend_today,
                 (SELECT COALESCE(SUM(COALESCE(c.daily_budget,0)),0) FROM campaigns c WHERE c.account_id = a.id AND c.status='ACTIVE')::float
                 + (SELECT COALESCE(SUM(s.daily_budget),0) FROM adsets s JOIN campaigns c ON c.id = s.campaign_id WHERE s.account_id = a.id AND s.status='ACTIVE' AND c.status='ACTIVE' AND c.daily_budget IS NULL)::float AS budget
               FROM ad_accounts a LEFT JOIN fb_daily f ON f.level='account' AND f.object_id = a.id AND f.day = $1 ORDER BY a.name`, [day]),
     db.query(`SELECT d.*, (SELECT COUNT(*) FROM ad_accounts a WHERE a.domain_id = d.id)::int AS accounts FROM domains d ORDER BY d.id`)
   ]);
+  // checagens só olham BMs em uso (arquivadas ficam de fora)
+  const live = new Set(bms.filter(b => !b.archived_at).map(b => b.id));
+  const liveAccs = accs.filter(a => a.bm_id == null || live.has(a.bm_id));
   const total = accs.reduce((s, a) => s + a.spend_today, 0);
   for (const a of accs) a.share = total ? a.spend_today / total * 100 : 0;
   const tg = await settings.get('targets');
@@ -528,12 +532,12 @@ router.get('/structure', wrap(async (req, res) => {
     const idle = vault.last_used_at ? T.daysBetween(new Date(vault.last_used_at).toISOString().slice(0, 10), day) : null;
     checks.push({ ok: idle === null || idle >= 3, title: 'Perfil cofre não anuncia', detail: idle === null ? 'Sem registro de uso' : `Último uso há ${idle} dias` });
   } else checks.push({ ok: false, title: 'Falta o perfil cofre', detail: 'Um perfil admin de todas as BMs que nunca anuncia' });
-  const top = [...accs].sort((a, b) => b.share - a.share)[0];
+  const top = [...liveAccs].sort((a, b) => b.share - a.share)[0];
   if (top && total) checks.push({ ok: top.share <= tg.max_account_share, title: `${top.name} tem ${Math.round(top.share)}% do gasto do dia`, detail: `O ideal é nenhuma conta passar de ${tg.max_account_share}%` });
-  const cards = new Set(accs.map(a => a.card_label || a.funding_label).filter(Boolean));
-  const bmCount = new Set(accs.map(a => a.bm_id)).size;
+  const cards = new Set(liveAccs.map(a => a.card_label || a.funding_label).filter(Boolean));
+  const bmCount = new Set(liveAccs.map(a => a.bm_id)).size;
   checks.push({ ok: cards.size >= bmCount, title: cards.size >= bmCount ? 'Cada BM com cartão próprio' : 'Cartões repetidos entre BMs', detail: `${cards.size} cartões para ${bmCount} BMs` });
-  const reserves = accs.filter(a => a.is_reserve && a.account_status === 1).length;
+  const reserves = liveAccs.filter(a => a.is_reserve && a.account_status === 1).length;
   checks.push({ ok: reserves >= 2, title: `${reserves} conta${reserves === 1 ? '' : 's'} reserva pronta${reserves === 1 ? '' : 's'}`, detail: 'Ter 2 evita parar a operação se duas caírem no mesmo dia' });
   res.json({ profiles, bms, accounts: accs, domains, checks });
 }));
@@ -558,6 +562,19 @@ router.patch('/bms/:id', wrap(async (req, res) => {
 }));
 // busca de novo no Face os últimos N dias das contas da BM e reenvia ao Andrômeda os dias que mudaram
 router.post('/bms/:id/backfill', wrap(async (req, res) => res.json(await collector.backfillBm(+req.params.id, req.body.days || 45))));
+// arquivar: para de ler a BM no Face e tira das listas/filtros; o histórico (gasto, vendas) fica
+router.post('/bms/:id/archive', wrap(async (req, res) => {
+  const { rows } = await db.query('UPDATE bms SET archived_at = NOW() WHERE id = $1 AND archived_at IS NULL RETURNING id, name', [req.params.id]);
+  if (!rows[0]) throw bad('BM não encontrada ou já arquivada');
+  // orçamento de hoje das contas dela sai da conta (não fica orçamento fantasma)
+  await db.query('UPDATE budget_acc_log SET total = 0, updated_at = NOW() WHERE day = $1 AND bm_id = $2', [T.today(), req.params.id]).catch(() => {});
+  res.json({ ok: true, bm: rows[0] });
+}));
+router.post('/bms/:id/unarchive', wrap(async (req, res) => {
+  const { rows } = await db.query('UPDATE bms SET archived_at = NULL WHERE id = $1 RETURNING id, name', [req.params.id]);
+  if (!rows[0]) throw bad('BM não encontrada');
+  res.json({ ok: true, bm: rows[0] });
+}));
 router.delete('/bms/:id', wrap(async (req, res) => {
   await db.query('UPDATE ad_accounts SET bm_id = NULL WHERE bm_id = $1', [req.params.id]);
   await db.query('DELETE FROM bms WHERE id = $1', [req.params.id]);
@@ -582,7 +599,7 @@ router.get('/redistribute/:account', wrap(async (req, res) => {
     SELECT a.id, a.name, a.account_status, a.is_reserve, a.spend_cap::float,
       (SELECT COALESCE(SUM(COALESCE(c.daily_budget,0)),0) FROM campaigns c WHERE c.account_id = a.id AND c.status='ACTIVE')::float
       + (SELECT COALESCE(SUM(s.daily_budget),0) FROM adsets s JOIN campaigns c ON c.id = s.campaign_id WHERE s.account_id = a.id AND s.status='ACTIVE' AND c.status='ACTIVE' AND c.daily_budget IS NULL)::float AS budget
-    FROM ad_accounts a`);
+    FROM ad_accounts a LEFT JOIN bms b ON b.id = a.bm_id WHERE b.archived_at IS NULL`);
   const down = rows.find(r => r.id === req.params.account);
   if (!down) throw bad('Conta não encontrada');
   const from = T.addDays(T.today(), -7), to = T.yesterday();
@@ -712,7 +729,7 @@ router.get('/settings', wrap(async (req, res) => {
   const { rows: andLog } = await db.query('SELECT * FROM andromeda_log ORDER BY sent_at DESC LIMIT 6');
   const { rows: sync } = await db.query('SELECT * FROM sync_log ORDER BY created_at DESC LIMIT 8');
   const { rows: subs } = await db.query('SELECT COUNT(*)::int n FROM push_subs');
-  const { rows: bms } = await db.query('SELECT COUNT(*)::int n, COUNT(*) FILTER (WHERE token_ok)::int ok FROM bms WHERE token_enc IS NOT NULL');
+  const { rows: bms } = await db.query('SELECT COUNT(*)::int n, COUNT(*) FILTER (WHERE token_ok)::int ok FROM bms WHERE token_enc IS NOT NULL AND archived_at IS NULL');
   const { rows: rep } = await db.query(`SELECT created_at FROM reports WHERE source = 'claude' ORDER BY created_at DESC LIMIT 1`);
   const { rows: tagged } = await db.query(`SELECT COALESCE(SUM(tagged_visitors),0)::int t, COALESCE(SUM(visitors),0)::int v FROM app_daily WHERE day >= $1`, [T.addDays(T.today(), -2)]);
   res.json({
