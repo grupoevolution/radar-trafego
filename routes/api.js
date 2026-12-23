@@ -15,6 +15,7 @@ const { COOKIE, sign, requireAdmin, requireClaude } = require('../lib/auth');
 const reports = require('../lib/reports');
 const creatives = require('../lib/creatives');
 const lab = require('../lib/lab');
+const access = require('../lib/access');
 const apphealth = require('../lib/apphealth');
 const r2 = v => Math.round((v || 0) * 100) / 100;
 
@@ -513,7 +514,7 @@ router.get('/structure', wrap(async (req, res) => {
   const day = T.today();
   const [{ rows: profiles }, { rows: bms }, { rows: accs }, { rows: domains }] = await Promise.all([
     db.query('SELECT * FROM profiles ORDER BY (role = \'cofre\') DESC, id'),
-    db.query(`SELECT id, meta_id, name, profile_id, token_ok, last_error, last_sync_at, archived_at, (token_enc IS NOT NULL OR meta_id LIKE 'demo_%') AS has_token FROM bms ORDER BY id`),
+    db.query(`SELECT id, meta_id, name, profile_id, token_ok, last_error, last_sync_at, archived_at, access, access_at, (token_enc IS NOT NULL OR meta_id LIKE 'demo_%') AS has_token FROM bms ORDER BY id`),
     db.query(`SELECT a.*, COALESCE(f.spend,0)::float spend_today,
                 (SELECT COALESCE(SUM(COALESCE(c.daily_budget,0)),0) FROM campaigns c WHERE c.account_id = a.id AND c.status='ACTIVE')::float
                 + (SELECT COALESCE(SUM(s.daily_budget),0) FROM adsets s JOIN campaigns c ON c.id = s.campaign_id WHERE s.account_id = a.id AND s.status='ACTIVE' AND c.status='ACTIVE' AND c.daily_budget IS NULL)::float AS budget
@@ -575,6 +576,13 @@ router.post('/bms/:id/unarchive', wrap(async (req, res) => {
   if (!rows[0]) throw bad('BM não encontrada');
   res.json({ ok: true, bm: rows[0] });
 }));
+// quem tem acesso à BM: ler agora no Face, convidar por e-mail, cancelar convite
+router.get('/bms/:id/access', wrap(async (req, res) => {
+  const a = await access.read(req.params.id);
+  res.json({ ...a, history: await access.history(req.params.id) });
+}));
+router.post('/bms/:id/access/invite', wrap(async (req, res) => res.json(await access.invite(req.params.id, req.body || {}))));
+router.post('/bms/:id/access/cancel', wrap(async (req, res) => res.json(await access.cancelInvite(req.params.id, (req.body || {}).id))));
 router.delete('/bms/:id', wrap(async (req, res) => {
   await db.query('UPDATE ad_accounts SET bm_id = NULL WHERE bm_id = $1', [req.params.id]);
   await db.query('DELETE FROM bms WHERE id = $1', [req.params.id]);

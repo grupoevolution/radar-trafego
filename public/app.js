@@ -538,7 +538,7 @@ function andromedaRow(o) {
   if (!a) return `<div class="ico-box ib-info">${ic('andro')}</div><div><div class="t">Andrômeda: aguardando o primeiro envio</div></div>`;
   return `<div class="ico-box ${a.ok ? 'ib-good' : 'ib-bad'}">${ic(a.ok ? 'check' : 'alert')}</div><div><div class="t">${a.ok ? 'Andrômeda recebeu o gasto' : 'Andrômeda não recebeu o último envio'}</div><div class="d">${brl(a.total, 2)} somado de todas as contas · ${hhmm(a.sent_at)}${a.ok ? '' : ' · ' + esc(a.error || 'erro ' + a.status_code)}</div></div>`;
 }
-const ALERT_IC = { account_down: 'alert', token: 'plug', rule: 'bolt', fatigue: 'image', roi_day: 'trend', coverage: 'info', app_down: 'alert', app_slow: 'alert' };
+const ALERT_IC = { account_down: 'alert', token: 'plug', rule: 'bolt', fatigue: 'image', roi_day: 'trend', coverage: 'info', app_down: 'alert', app_slow: 'alert', access: 'bm', stalled: 'alert' };
 function alertRow(a) {
   return `<div class="row"><div class="ico-box ib-${a.severity === 'bad' ? 'bad' : a.severity === 'good' ? 'good' : a.severity === 'info' ? 'info' : 'warn'}">${ic(ALERT_IC[a.kind] || 'bell')}</div><div><div class="t">${esc(a.title)}</div><div class="d">${esc(a.detail || '')}</div></div><span class="when">${hhmm(a.created_at)}</span></div>`;
 }
@@ -876,6 +876,7 @@ async function viewContas() {
   ${ops.length || loose.length ? `<div class="profiles">${ops.map(profCard).join('')}${loose.length ? `<div class="card prof" data-drop=""><div class="prof-h"><div class="avatar">?</div><div><div style="font-weight:600">BMs sem perfil</div><div class="faint" style="font-size:11.5px">Arraste a BM até um perfil</div></div></div>${loose.map(bmHtml).join('')}</div>` : ''}</div>` : `<div class="card"><div class="empty">${ic('tree')}Conecte a primeira BM em Conexões e depois distribua entre os perfis.</div></div>`}
   ${archived.length ? `<div class="card"><div class="card-h"><h3>BMs arquivadas</h3><span class="hint">Não são mais lidas no Face e não aparecem nos filtros. O histórico de gasto e vendas continua guardado</span></div>
     <div class="card-b rows">${archived.map(b => { const n = accsOf(b.id).length; return `<div class="row"><div class="ico-box ib-info">${ic('bm')}</div><div><div class="t">${esc(b.name)}</div><div class="d">${n} ${n === 1 ? 'conta' : 'contas'} · arquivada ${ago(b.archived_at)}</div></div><button class="btn sm right" data-act="unarchiveBm" data-id="${b.id}">${ic('undo')}Reativar</button></div>`; }).join('')}</div></div>` : ''}
+  ${window.ARGOS_ACCESS ? window.ARGOS_ACCESS.card(liveBms) : ''}
   <div class="grid g-2e">
     <div class="card"><div class="card-h"><h3>Segurança da estrutura</h3></div><div class="card-b rows">${d.checks.map(c => `<div class="row"><div class="ico-box ib-${c.ok ? 'good' : 'warn'}">${ic(c.ok ? 'check' : 'alert')}</div><div><div class="t">${esc(c.title)}</div><div class="d">${esc(c.detail)}</div></div></div>`).join('')}</div></div>
     <div class="card"><div class="card-h"><h3>Domínios</h3><span class="hint">Se um domínio for marcado, todas as contas que usam ele caem juntas</span><button class="right btn sm" data-act="newDomain">${ic('plus')}Adicionar</button></div>
@@ -1261,6 +1262,7 @@ const ACT = {
       await api('/bms/' + b.id, { method: 'DELETE' }); $('#sheet').hidden = true; await loadBms(); go('contas');
     };
   },
+  bmAccess(el) { return window.ARGOS_ACCESS.open(ST_DATA.bms.find(x => x.id === +el.dataset.id)); },
   async unarchiveBm(el) { await api('/bms/' + el.dataset.id + '/unarchive', { method: 'POST' }); toast('BM reativada: volta a ser lida na próxima leitura'); await loadBms(); go('contas'); },
   editAcc(el) {
     const a = ST_DATA.accounts.find(x => x.id === el.dataset.id);
@@ -1376,6 +1378,6 @@ setInterval(() => {
 }, 120000);
 
 // o Laboratório (public/lab.js) usa estas peças
-window.ARGOS = { $, $$, ic, esc, nf, brl, f2, api, toast, sheet, sub, topRight, shortDay, ACT, RENDER };
+window.ARGOS = { $, $$, ic, esc, nf, brl, f2, api, toast, sheet, sub, topRight, shortDay, ago, initials, me: () => ME, ACT, RENDER };
 boot();
 })();

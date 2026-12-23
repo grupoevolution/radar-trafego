@@ -523,7 +523,8 @@ tr.hl td{background:var(--bad-soft)}
 .alertbar .list div{background:rgba(0,0,0,.2);border-radius:9px;padding:6px 10px;font-size:12.5px}
 .alertbar .list small{opacity:.75;margin-left:6px}
 body{padding-top:var(--abh,0px)}
-.side{top:var(--abh,0px);height:calc(100vh - var(--abh,0px))}
+.side{top:var(--abh,0px)}
+@media (min-width:861px){.side{height:calc(100vh - var(--abh,0px))}}
 .top{top:calc(env(safe-area-inset-top,0px) + var(--abh,0px))}
 .mob{padding-top:max(env(safe-area-inset-top,0px) - var(--abh,0px),0px)}
 .mob-seg{justify-self:start}
@@ -648,6 +649,15 @@ tfoot tr.tot td{border-top:1px solid var(--line-2);background:var(--surface-2);f
 .hl-low td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
 .hl-note{font-size:12px;margin:0}
 .hl-root .r{text-align:right}
+
+/* acessos das BMs */
+#acsB{display:grid;gap:10px}
+#acsB h4{margin:10px 0 0;font-size:13px;color:var(--muted)}
+.row.acs{align-items:center}
+.acs-m{flex:1}
+.acs-m .t,.acs-m .d{overflow-wrap:anywhere}
+.sheet p.acs-w{color:var(--warn)}
+#acS{white-space:normal;overflow-wrap:anywhere}
 
 /* campanhas: marcar campanhas, nome clicável e miniatura do criativo */
 th.selc,td.selc{width:34px;padding-right:0}
