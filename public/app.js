@@ -47,6 +47,7 @@ const I = {
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   archive: '<path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
   chev: '<path d="M6 9l6 6 6-6"/>',
   flag: '<path d="M5 21V4M5 4h11l-2.5 4L16 12H5"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
@@ -668,20 +669,68 @@ async function viewMetas() {
 }
 
 /* ── CAMPANHAS ── */
-let cp = { level: 'campaign', period: 'today', active: true, sel: new Map() }; // sel: campanhas marcadas (id → nome)
+let cp = { level: 'campaign', period: 'today', active: true, sel: new Map(), q: '', quick: '', sort: store.get('radar-cp-sort') || 'spend', dir: store.get('radar-cp-dir') === 'asc' ? 'asc' : 'desc' }; // sel: campanhas marcadas (id → nome)
 const SIG = { scale: ['good', 'Escalar'], keep: ['gold', 'Manter'], tired: ['warn', 'Cansando'], cut: ['bad', 'Desligar?'], learning: ['info', 'Aprendendo'], off: ['face', 'Desligada'], notag: ['face', 'Sem etiqueta'] };
-let campRows = [], campGuards = {};
+let campRows = [], campGuards = {}, campData = null, campAsk = 0;
+// valor de cada coluna pra ordenar. null = a célula mostra "—" e fica sempre no fim, nos dois sentidos
+const CP_VAL = {
+  name: c => c.name || '', days_on: c => c.days_on, budget: c => c.budget || null, spend: c => c.spend,
+  cpm: c => (c.impressions ? c.cpm : null), ctr: c => (c.impressions ? c.ctr : null), frequency: c => c.frequency || null,
+  fb_purchases: c => c.fb_purchases, sales: c => c.sales, cpa: c => c.cpa || null, revenue: c => c.revenue || null,
+  profit: c => (c.spend || c.revenue ? c.revenue - c.cost : null), roi: c => (c.spend ? c.roi : null), roi_face: c => (c.spend ? c.roi_face : null)
+};
+const cpSortKey = () => (CP_VAL[cp.sort] && !(cp.sort === 'budget' && cp.level === 'ad') ? cp.sort : 'spend');
+function cpSorted(rows) {
+  const k = cpSortKey(), val = CP_VAL[k], s = cp.dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const x = val(a), y = val(b);
+    if (x == null || y == null) return (x == null) - (y == null) || b.spend - a.spend;
+    return (k === 'name' ? x.localeCompare(y, 'pt-BR', { numeric: true }) : x - y) * s || b.spend - a.spend;
+  });
+}
+// problema que o Facebook aponta (não é ROI): anúncio reprovado/restrito ou campanha ligada sem nada rodando
+function cpProblem(c) {
+  if (c.status !== 'ACTIVE' || (c.account_status != null && c.account_status !== 1)) return '';
+  if (cp.level === 'ad') return c.effective_status === 'DISAPPROVED' ? 'reprovado' : c.effective_status === 'WITH_ISSUES' ? 'com problema' : '';
+  if (!c.ads_bad) return '';
+  return c.ads_live ? `${c.ads_bad} anúncio${c.ads_bad > 1 ? 's' : ''} com problema` : 'parada: nenhum anúncio rodando';
+}
+const CP_QUICK = [
+  ['good', () => `ROI ${f2(ME.targets.roi_goal)} ou mais`, c => c.spend > 0 && c.roi >= ME.targets.roi_goal],
+  ['low', () => `ROI abaixo de ${f2(ME.targets.roi_goal)}`, c => c.spend > 0 && c.roi < ME.targets.roi_goal],
+  ['nosale', () => 'Gastou e não vendeu', c => c.spend > 0 && !c.sales],
+  ['bad', () => 'Com problema', c => !!cpProblem(c)]
+];
+const plain = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 async function viewCamp() {
-  const per = { today: [ME.today, ME.today], yesterday: [yday(), yday()], d7: [addD(ME.today, -6), ME.today] }[cp.period];
+  const per = { today: [ME.today, ME.today], yesterday: [yday(), yday()], d3: [addD(ME.today, -2), ME.today], d7: [addD(ME.today, -6), ME.today] }[cp.period];
+  const ask = ++campAsk;
   const d = await api(`/campaigns?level=${cp.level}&from=${per[0]}&to=${per[1]}${bmQ('&')}`);
+  if (ask !== campAsk || view !== 'camp') return; // já pediu outra coisa: não desenha resposta velha
   campGuards = d.guards;
+  campData = d;
   sub('O que o Face diz e o que caiu de verdade, lado a lado');
-  topRight(bmPicker() + `<div class="seg" role="group" aria-label="Período">${[['today', 'Hoje'], ['yesterday', 'Ontem'], ['d7', '7 dias']].map(([k, l]) => `<button aria-pressed="${cp.period === k}" data-act="cpPeriod" data-v="${k}">${l}</button>`).join('')}</div>`);
+  topRight(bmPicker() + `<div class="seg" role="group" aria-label="Período">${[['today', 'Hoje'], ['yesterday', 'Ontem'], ['d3', '3 dias'], ['d7', '7 dias']].map(([k, l]) => `<button aria-pressed="${cp.period === k}" data-act="cpPeriod" data-v="${k}">${l}</button>`).join('')}</div>`);
+  drawCamp();
+}
+// monta a lista com o que já foi lido (ordenar, filtrar e buscar não perguntam nada ao servidor)
+function campFiltered() {
   const isC = cp.level === 'campaign';
-  let rows = d.rows.filter(r => !cp.active || r.status === 'ACTIVE' || r.spend > 0);
+  let rows = campData.rows.filter(r => !cp.active || r.status === 'ACTIVE' || r.spend > 0);
   if (!isC && cp.sel.size) rows = rows.filter(r => cp.sel.has(r.campaign_id));
+  if (cp.q) { const words = plain(cp.q).split(/\s+/).filter(Boolean); rows = rows.filter(r => { const t = plain([r.name, r.campaign_name, r.account_name, r.bm_name].join(' ')); return words.every(w => t.includes(w)); }); }
+  return rows;
+}
+function drawCamp() {
+  const d = campData, isC = cp.level === 'campaign';
+  const base = campFiltered();
+  const quick = CP_QUICK.find(q => q[0] === cp.quick);
+  const rows = cpSorted(quick ? base.filter(quick[2]) : base);
   campRows = rows; // a linha i da tabela = campRows[i] (ligar/desligar e orçamento usam esse índice)
   const selN = cp.sel.size, selName = selN === 1 ? [...cp.sel.values()][0] : `${selN} campanhas`;
+  const sk = cpSortKey();
+  const th = (k, label, tip) => { const on = sk === k; return `<th class="sort${k === 'name' ? ' txt' : ''}" aria-sort="${on ? (cp.dir === 'asc' ? 'ascending' : 'descending') : 'none'}"${tip ? ` title="${tip}"` : ''}><button data-act="cpSort" data-v="${k}">${label}<i>${on ? (cp.dir === 'asc' ? '↑' : '↓') : '↕'}</i></button></th>`; };
+  const prof = c => { const v = CP_VAL.profit(c); return v == null ? '—' : `<span class="${v >= 0 ? 'up' : 'down'}">${brl(v, 2)}</span>`; };
   const allSel = isC && rows.length > 0 && rows.every(r => cp.sel.has(r.id));
   $('#view').innerHTML = `
   ${bmNote()}
@@ -692,19 +741,25 @@ async function viewCamp() {
     <button class="chip" data-act="cpActive">${ic(cp.active ? 'check' : 'list')}${cp.active ? 'Só ativas ou que gastaram' : 'Todas'}</button>
     ${selN ? (isC ? `<button class="chip chip-on" data-act="cpSeeAds">${ic('image')}Ver anúncios de ${esc(selName)}</button><button class="linkbtn" data-act="cpClear">${ic('x')}Limpar seleção</button>`
       : `<span class="chip chip-on">${ic('list')}Anúncios de: ${esc(selName)}<button class="chip-x" data-act="cpClear" aria-label="Mostrar todos os anúncios">${ic('x')}</button></span>`) : ''}
-    <span class="faint" style="font-size:12.5px;margin-left:auto">${rows.length} ${isC ? 'campanhas' : 'anúncios'} · ordenado por gasto</span>
+    <label class="chip cp-q">${ic('search')}<input id="cpQ" type="search" value="${esc(cp.q)}" placeholder="Buscar nome, BM ou conta" aria-label="Buscar"></label>
+    <span class="faint" style="font-size:12.5px;margin-left:auto">${rows.length} ${isC ? (rows.length === 1 ? 'campanha' : 'campanhas') : (rows.length === 1 ? 'anúncio' : 'anúncios')}</span>
   </div>
-  <div class="card"><div class="tbl-wrap">${rows.length ? `<table><thead><tr>${isC ? `<th class="selc"><button class="check" role="checkbox" aria-checked="${allSel}" data-act="cpSelAll" aria-label="Marcar todas">${allSel ? ic('check') : ''}</button></th>` : ''}<th>${isC ? 'Campanha' : 'Anúncio'}</th><th>Ligada</th><th>No ar há</th>${isC ? '<th>Orçamento/dia</th>' : ''}<th>Gasto</th><th>CPM</th><th>CTR</th><th>Freq.</th><th>Vendas Face</th><th>Vendas reais</th><th>Custo/venda real</th><th>Faturamento real</th><th>ROI real</th><th title="Valor de compra ÷ gasto, como o Gerenciador mostra: sem imposto e com venda contada em dobro">ROI Face</th><th style="text-align:left">7 dias</th><th>Sinal</th></tr></thead><tbody>
-    ${rows.map((c, i) => `<tr style="${c.status !== 'ACTIVE' ? 'opacity:.6' : ''}">${isC ? `<td class="selc"><button class="check" role="checkbox" aria-checked="${cp.sel.has(c.id)}" data-act="cpSel" data-i="${i}" aria-label="Marcar ${esc(c.name)}">${cp.sel.has(c.id) ? ic('check') : ''}</button></td>` : ''}<td class="txt"><div class="${isC ? '' : 'adrow'}">${isC ? '' : `<button class="adthumb" style="background-image:${thumbBg({ thumb: c.thumb_url, key: c.id })}" data-act="cpThumb" data-i="${i}" aria-label="Ver o criativo de ${esc(c.name)}"></button>`}<div class="cname">${isC ? `<button class="cname-btn" data-act="cpOpen" data-i="${i}" title="Ver os anúncios desta campanha">${esc(c.name)}</button>` : esc(c.name)}<small>${c.bm_name ? `<span class="bm-tag">${esc(c.bm_name)}</span>` : ''}${c.account_status != null && c.account_status !== 1 ? '<span class="bm-tag down-tag">conta caiu</span>' : ''}${esc(isC ? (c.account_name || '') : (c.account_name || '') + ' · ' + (c.campaign_name || ''))}</small></div></div></td>
+  <div class="toolbar" role="group" aria-label="Filtros rápidos">${CP_QUICK.map(([k, l, f]) => { const n = base.filter(f).length; return `<button class="chip${cp.quick === k ? ' chip-on' : ''}" aria-pressed="${cp.quick === k}" data-act="cpQuick" data-v="${k}">${l()} <b class="num">${n}</b></button>`; }).join('')}${cp.quick || cp.q ? `<button class="linkbtn" data-act="cpNoFilter">${ic('x')}Tirar filtros</button>` : ''}</div>
+  <div class="card"><div class="tbl-wrap">${rows.length ? `<table class="cp-t"><thead><tr>${isC ? `<th class="selc"><button class="check" role="checkbox" aria-checked="${allSel}" data-act="cpSelAll" aria-label="Marcar todas">${allSel ? ic('check') : ''}</button></th>` : ''}${th('name', isC ? 'Campanha' : 'Anúncio')}<th>Ligada</th>${th('days_on', 'No ar há')}${isC ? th('budget', 'Orçamento/dia') : ''}${th('spend', 'Gasto')}${th('cpm', 'CPM')}${th('ctr', 'CTR')}${th('frequency', 'Freq.')}${th('fb_purchases', 'Vendas Face')}${th('sales', 'Vendas reais')}${th('cpa', 'Custo/venda real')}${th('revenue', 'Faturamento real')}${th('profit', 'Lucro', 'Faturamento real menos o gasto com imposto')}${th('roi', 'ROI real')}${th('roi_face', 'ROI Face', 'Valor de compra ÷ gasto, como o Gerenciador mostra: sem imposto e com venda contada em dobro')}<th style="text-align:left">7 dias</th><th>Sinal</th></tr></thead><tbody>
+    ${rows.map((c, i) => `<tr class="${c.status !== 'ACTIVE' ? 'off' : ''}">${isC ? `<td class="selc"><button class="check" role="checkbox" aria-checked="${cp.sel.has(c.id)}" data-act="cpSel" data-i="${i}" aria-label="Marcar ${esc(c.name)}">${cp.sel.has(c.id) ? ic('check') : ''}</button></td>` : ''}<td class="txt"><div class="${isC ? '' : 'adrow'}">${isC ? '' : `<button class="adthumb" style="background-image:${thumbBg({ thumb: c.thumb_url, key: c.id })}" data-act="cpThumb" data-i="${i}" aria-label="Ver o criativo de ${esc(c.name)}"></button>`}<div class="cname">${isC ? `<button class="cname-btn" data-act="cpOpen" data-i="${i}" title="Ver os anúncios desta campanha">${esc(c.name)}</button>` : esc(c.name)}<small>${c.bm_name ? `<span class="bm-tag">${esc(c.bm_name)}</span>` : ''}${c.account_status != null && c.account_status !== 1 ? '<span class="bm-tag down-tag">conta caiu</span>' : ''}${cpProblem(c) ? `<span class="bm-tag down-tag">${cpProblem(c)}</span>` : ''}${esc(isC ? (c.account_name || '') : (c.account_name || '') + ' · ' + (c.campaign_name || ''))}</small></div></div></td>
       <td><button class="tog" role="switch" aria-checked="${c.status === 'ACTIVE'}" data-act="tog" data-i="${i}" aria-label="Ligar ou desligar ${esc(c.name)}"></button></td>
       <td class="${c.days_on >= 12 ? 'w' : ''}">${c.days_on == null ? '—' : c.days_on + (c.days_on === 1 ? ' dia' : ' dias')}</td>
       ${isC ? `<td>${c.budget ? `<button class="budget" data-act="bud" data-i="${i}">${brl(c.budget)} ${ic('edit')}</button>` : '<span class="faint">—</span>'}</td>` : ''}
       <td>${brl(c.spend, 2)}</td><td>${c.impressions ? brl(c.cpm, 2) : '—'}</td><td>${c.impressions ? pct(c.ctr) : '—'}</td><td class="${c.frequency >= 3 ? 'w' : ''}">${c.frequency ? nf(c.frequency, 1) : '—'}</td>
-      <td class="face-v">${nf(c.fb_purchases)}</td><td class="real-v">${nf(c.sales)}</td><td>${c.cpa ? brl(c.cpa, 2) : '—'}</td><td class="real-v">${c.revenue ? brl(c.revenue, 2) : '—'}</td><td class="real-v">${c.spend ? f2(c.roi) : '—'}</td><td class="face-v">${c.spend ? f2(c.roi_face) : '—'}</td>
+      <td class="face-v">${nf(c.fb_purchases)}</td><td class="real-v">${nf(c.sales)}</td><td>${c.cpa ? brl(c.cpa, 2) : '—'}</td><td class="real-v">${c.revenue ? brl(c.revenue, 2) : '—'}</td><td>${prof(c)}</td><td class="real-v">${c.spend ? f2(c.roi) : '—'}</td><td class="face-v">${c.spend ? f2(c.roi_face) : '—'}</td>
       <td style="width:128px">${days7Chart(c.days7)}</td>
       <td><span class="pill p-${SIG[c.signal][0]}">${SIG[c.signal][1]}</span></td></tr>`).join('')}
-  </tbody>${campTotals(rows, d, isC)}</table>` : `<div class="empty">${ic('list')}Nenhuma ${isC ? 'campanha' : 'anúncio'} nesse período.</div>`}</div></div>
+  </tbody>${campTotals(rows, d, isC)}</table>` : `<div class="empty">${ic('list')}${cp.quick || cp.q ? 'Nada com esse filtro.' : `Nenhum${isC ? 'a campanha' : ' anúncio'} nesse período.`}</div>`}</div></div>
   ${rows.length && d.app_sales ? `<p class="faint" style="font-size:12px;margin:0">Vendas reais com etiqueta nessas ${isC ? 'campanhas' : 'anúncios'}: <b>${nf(rows.reduce((a, c) => a + c.sales, 0))}</b> de <b>${nf(d.app_sales)}</b> vendas do app no período. A diferença são vendas sem etiqueta (campanhas antigas sem UTM, quem voltou depois por outro caminho, link compartilhado) — elas entram no total do dia, mas não dá pra saber de qual campanha vieram.</p>` : ''}`;
+  $('#cpQ').oninput = e => { // redesenha e devolve o cursor pro mesmo lugar
+    cp.q = e.target.value; const at = e.target.selectionStart;
+    drawCamp(); const q = $('#cpQ'); q.focus(); q.setSelectionRange(at, at);
+  };
 }
 // linha de totais: soma do que soma (gasto, vendas) e média ponderada do resto (CPM, CTR, freq., ROI)
 function campTotals(rows, d, isC) {
@@ -712,10 +767,10 @@ function campTotals(rows, d, isC) {
   const sp = S('spend'), im = S('impressions'), cl = S('clicks'), sa = S('sales'), rv = S('revenue');
   const fq = im ? rows.reduce((a, c) => a + (c.frequency || 0) * (c.impressions || 0), 0) / im : 0;
   const roi = div(rv, sp * (1 + (d.tax_pct ?? 12.15) / 100));
-  const fr = S('fb_revenue');
+  const fr = S('fb_revenue'), pf = rv - sp * (1 + (d.tax_pct ?? 12.15) / 100);
   return `<tfoot><tr class="tot">${isC ? '<td></td>' : ''}<td class="txt"><b>Total</b><small class="faint" style="display:block">${rows.length} ${isC ? 'campanhas' : 'anúncios'}</small></td><td></td><td></td>${isC ? `<td title="Só das ligadas">${brl(rows.filter(c => c.status === 'ACTIVE').reduce((a, c) => a + (Number(c.budget) || 0), 0))}</td>` : ''}
     <td><b>${brl(sp)}</b></td><td>${im ? brl(sp / im * 1000) : '—'}</td><td>${im ? pct(cl / im * 100) : '—'}</td><td>${fq ? nf(fq, 1) : '—'}</td>
-    <td class="face-v"><b>${nf(S('fb_purchases'))}</b></td><td class="real-v"><b>${nf(sa)}</b></td><td>${sa ? brl(sp / sa) : '—'}</td><td class="real-v"><b>${rv ? brl(rv, 2) : '—'}</b></td><td class="real-v"><b>${sp ? f2(roi) : '—'}</b></td><td class="face-v"><b>${sp ? f2(fr / sp) : '—'}</b></td><td></td><td></td></tr></tfoot>`;
+    <td class="face-v"><b>${nf(S('fb_purchases'))}</b></td><td class="real-v"><b>${nf(sa)}</b></td><td>${sa ? brl(sp / sa) : '—'}</td><td class="real-v"><b>${rv ? brl(rv, 2) : '—'}</b></td><td><b class="${pf >= 0 ? 'up' : 'down'}">${sp || rv ? brl(pf, 2) : '—'}</b></td><td class="real-v"><b>${sp ? f2(roi) : '—'}</b></td><td class="face-v"><b>${sp ? f2(fr / sp) : '—'}</b></td><td></td><td></td></tr></tfoot>`;
 }
 // 7 casinhas (uma por dia): linha do ROI real com bolinha por dia; tracejado = meta
 function days7Chart(days) {
@@ -1190,6 +1245,16 @@ const ACT = {
   dpApply() { let a = $('#dpFrom').value, b = $('#dpTo').value; if (!a || !b) return toast('Escolha as duas datas', true); if (a > b) [a, b] = [b, a]; ov = { k: 'custom', from: a, to: b }; dpOpen = false; drawDp(); viewGeral(); },
   cpPeriod(el) { cp.period = el.dataset.v; viewCamp(); },
   cpLevel(el) { cp.level = el.dataset.v; viewCamp(); },
+  // 1º toque: do maior pro menor; tocar de novo inverte (nome começa em A→Z)
+  cpSort(el) {
+    const k = el.dataset.v, x = $('.tbl-wrap').scrollLeft;
+    cp.dir = cpSortKey() === k ? (cp.dir === 'desc' ? 'asc' : 'desc') : k === 'name' ? 'asc' : 'desc';
+    cp.sort = k; store.set('radar-cp-sort', k); store.set('radar-cp-dir', cp.dir);
+    drawCamp(); $('.tbl-wrap').scrollLeft = x;
+    const b = $(`[data-act=cpSort][data-v=${k}]`); if (b) b.focus({ preventScroll: true });
+  },
+  cpQuick(el) { cp.quick = cp.quick === el.dataset.v ? '' : el.dataset.v; drawCamp(); },
+  cpNoFilter() { cp.quick = ''; cp.q = ''; drawCamp(); },
   cpActive() { cp.active = !cp.active; viewCamp(); },
   cpSel(el) { const c = campRows[+el.dataset.i]; cp.sel.has(c.id) ? cp.sel.delete(c.id) : cp.sel.set(c.id, c.name); viewCamp(); },
   cpSelAll(el) { const all = el.getAttribute('aria-checked') === 'true'; campRows.forEach(c => all ? cp.sel.delete(c.id) : cp.sel.set(c.id, c.name)); viewCamp(); },
