@@ -582,6 +582,7 @@ router.get('/bms/:id/access', wrap(async (req, res) => {
   res.json({ ...a, history: await access.history(req.params.id) });
 }));
 router.post('/bms/:id/access/invite', wrap(async (req, res) => res.json(await access.invite(req.params.id, req.body || {}))));
+router.post('/bms/:id/access/grant', wrap(async (req, res) => res.json(await access.grantAll(req.params.id, (req.body || {}).user))));
 router.post('/bms/:id/access/cancel', wrap(async (req, res) => res.json(await access.cancelInvite(req.params.id, (req.body || {}).id))));
 router.delete('/bms/:id', wrap(async (req, res) => {
   await db.query('UPDATE ad_accounts SET bm_id = NULL WHERE bm_id = $1', [req.params.id]);

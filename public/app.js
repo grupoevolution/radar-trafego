@@ -734,8 +734,6 @@ function drawCamp() {
   const allSel = isC && rows.length > 0 && rows.every(r => cp.sel.has(r.id));
   $('#view').innerHTML = `
   ${bmNote()}
-  <div class="banner note">${ic('info')}<div><h2 style="font-size:16px">A coluna azul é a venda que caiu de verdade</h2>
-    <p>Aparecem as campanhas de contas ativas e, nos dias em que gastaram, as de contas que caíram (marcadas com "conta caiu"). As vendas reais por campanha vêm da etiqueta do link (UTM): campanhas antigas sem etiqueta aparecem como "Sem etiqueta" e o ROI real delas fica no total do dia. O ROI Face é o que o Gerenciador mostra (sem imposto e com venda contada em dobro), pra comparar. Marque campanhas (ou toque no nome) pra ver só os anúncios delas. ${d.guards.edit_enabled ? 'Ligar, desligar e mudar orçamento vai direto pro Face e fica no histórico (aba Regras).' : 'Ligar, desligar e mudar orçamento ficam travados até você liberar a edição em Conexões.'}</p></div></div>
   <div class="toolbar">
     <div class="seg" role="group" aria-label="Nível"><button aria-pressed="${isC}" data-act="cpLevel" data-v="campaign">Campanhas</button><button aria-pressed="${!isC}" data-act="cpLevel" data-v="ad">Anúncios</button></div>
     <button class="chip" data-act="cpActive">${ic(cp.active ? 'check' : 'list')}${cp.active ? 'Só ativas ou que gastaram' : 'Todas'}</button>
