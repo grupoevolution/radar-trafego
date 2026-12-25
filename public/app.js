@@ -1107,7 +1107,7 @@ async function viewInt() {
     <div class="nt"><div class="t"><b>Permitir regras no modo automático</b><span>Sem pedir aprovação. Só use em regras que já se mostraram certas.</span></div><button class="tog" role="switch" aria-checked="${g.auto_enabled}" data-act="guardTog" data-k="auto_enabled" aria-label="Permitir automático"></button></div>
     <div class="form-row">
       <div class="field"><label for="gdPct">Máximo de mudança no orçamento (%)</label><input id="gdPct" type="number" step="1" value="${g.max_change_pct}"></div>
-      <div class="field"><label for="gdCamp">Teto por campanha (R$/dia)</label><input id="gdCamp" type="number" step="10" value="${g.max_campaign_budget}"></div>
+      <div class="field"><label for="gdCamp">Teto por campanha, só pras regras (R$/dia)</label><input id="gdCamp" type="number" step="10" value="${g.max_campaign_budget}"></div>
     </div>
     <div class="btns"><button class="btn sm primary" data-act="saveGuards">${ic('check')}Salvar travas</button></div></div></div>
   <div class="card"><div class="card-h"><h3>Últimas leituras</h3><span class="hint">Face ${esc(s.meta_version)} · app · fechamento</span></div><div class="card-b tbl-wrap"><table><thead><tr><th>Quando</th><th>Tipo</th><th>Tempo</th><th style="text-align:left">Resultado</th></tr></thead><tbody>${s.sync_log.map(l => `<tr><td>${new Date(l.created_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' })}</td><td class="txt">${l.kind === 'collect' ? 'Leitura' : l.kind === 'close' ? 'Fechamento' : 'Conferência'}</td><td>${nf((l.ms || 0) / 1000, 1)} s</td><td class="txt l">${l.ok ? '<span class="pill p-good">Ok</span>' : `<span class="pill p-bad">Erro</span> <span class="muted" style="white-space:normal">${esc(l.detail)}</span>`}</td></tr>`).join('') || '<tr><td colspan="4" class="txt muted">Nenhuma leitura ainda</td></tr>'}</tbody></table></div></div>`;
@@ -1279,10 +1279,10 @@ const ACT = {
   bud(el) {
     const c = campRows[+el.dataset.i];
     if (!campGuards.edit_enabled) return editLocked();
-    sheet({ title: `Orçamento de ${esc(c.name)}`, body: `<p>Hoje: ${brl(c.budget)}/dia. Mudanças acima de ${campGuards.max_change_pct}% fazem o Face reiniciar o aprendizado da campanha. Teto: ${brl(campGuards.max_campaign_budget)}.</p><div class="field"><label for="budIn">Novo orçamento diário (R$)</label><input id="budIn" name="value" type="number" step="5" value="${Math.round(c.budget)}"></div><div class="faint" id="budHint" style="font-size:12px"></div>`,
+    sheet({ title: `Orçamento de ${esc(c.name)}`, body: `<p>Hoje: ${brl(c.budget)}/dia. Mudanças acima de ${campGuards.max_change_pct}% fazem o Face reiniciar o aprendizado da campanha.</p><div class="field"><label for="budIn">Novo orçamento diário (R$)</label><input id="budIn" name="value" type="number" step="5" value="${Math.round(c.budget)}"></div><div class="faint" id="budHint" style="font-size:12px"></div>`,
       onOk: async v => { await api(`/objects/campaign/${c.id}/budget`, { body: { value: Number(v.value) } }); toast('Orçamento atualizado'); viewCamp(); } });
     const inp = $('#budIn'), h = $('#budHint');
-    inp.oninput = () => { const d = (inp.value / c.budget - 1) * 100; h.textContent = isFinite(d) ? `${d >= 0 ? '+' : ''}${nf(d)}%${Math.abs(d) > campGuards.max_change_pct ? ' · acima da trava: o Face vai reiniciar o aprendizado' : ''}` : ''; h.className = Math.abs(d) > campGuards.max_change_pct ? 'w' : 'faint'; };
+    inp.oninput = () => { const d = (inp.value / c.budget - 1) * 100; h.textContent = isFinite(d) ? `${d >= 0 ? '+' : ''}${nf(d)}%${d > 100 ? ' · mais que o dobro do atual: confira o valor antes de confirmar' : Math.abs(d) > campGuards.max_change_pct + 0.01 ? ' · o Face pode reiniciar o aprendizado' : ''}` : ''; h.className = Math.abs(d) > campGuards.max_change_pct + 0.01 ? 'w' : 'faint'; };
   },
   addNote() {
     sheet({ title: 'Anotar uma mudança', body: `<p>Ex.: "Subi o VIP pra 24,90", "Troquei as imagens da Carol". Vira uma marca no gráfico.</p>
