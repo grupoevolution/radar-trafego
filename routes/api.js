@@ -306,6 +306,54 @@ router.post('/objects/campaign/:id/budget', wrap(async (req, res) => {
   res.json(await actions.direct('campaign', req.params.id, 'budget', { value: v }));
 }));
 
+// ── CAMPANHAS DE FORA (perfil que não integra) ───────────────────────────
+// vendas/faturamento = etiqueta do link (app_attrib); gasto = digitado. ROI só dos dias com gasto.
+router.get('/ext', wrap(async (req, res) => {
+  const to = dayParam(req.query.to, T.today());
+  const from = dayParam(req.query.from, to);
+  const tax = 1 + (await settings.all()).targets.tax_pct / 100;
+  const { rows } = await db.query(`
+    SELECT c.id, c.name, to_char(d.day, 'YYYY-MM-DD') AS day, s.spend::float spend,
+           COALESCE(a.visitors, 0)::int visitors, COALESCE(a.sales, 0)::int sales, COALESCE(a.revenue, 0)::float revenue
+    FROM ext_campaigns c CROSS JOIN generate_series($1::date, $2::date, '1 day') AS d(day)
+    LEFT JOIN ext_spend s ON s.campaign_id = c.id AND s.day = d.day::date
+    LEFT JOIN app_attrib a ON a.kind = 'campaign' AND a.key = c.id AND a.day = d.day::date
+    ORDER BY c.created_at, c.id, d.day`, [from, to]);
+  const by = new Map();
+  for (const r of rows) {
+    const c = by.get(r.id) || { id: r.id, name: r.name, days: [], visitors: 0, sales: 0, revenue: 0, spend: 0, missing: 0, known: 0 };
+    c.days.push({ day: r.day, spend: r.spend, visitors: r.visitors, sales: r.sales, revenue: r2(r.revenue), roi: r.spend > 0 ? r2(r.revenue / (r.spend * tax)) : null });
+    c.visitors += r.visitors; c.sales += r.sales; c.revenue += r.revenue;
+    if (r.spend == null) { if (r.sales || r.visitors) c.missing++; } else { c.spend += r.spend; c.known += r.revenue; }
+    by.set(r.id, c);
+  }
+  res.json({ from, to, rows: [...by.values()].map(({ known, ...c }) => ({ ...c, spend: r2(c.spend), revenue: r2(c.revenue),
+    roi: c.spend > 0 ? r2(known / (c.spend * tax)) : null, profit: c.spend > 0 ? r2(known - c.spend * tax) : null })) });
+}));
+router.post('/ext', wrap(async (req, res) => {
+  const id = String(req.body.id || '').replace(/\D/g, ''), name = String(req.body.name || '').trim().slice(0, 80);
+  if (id.length < 8 || id.length > 30) throw bad('Código da campanha inválido (são só números)');
+  if (!name) throw bad('Dê um nome pra campanha');
+  if ((await db.query('SELECT 1 FROM campaigns WHERE id = $1', [id])).rows[0]) throw bad('Essa campanha já está integrada no Argos');
+  await db.query('INSERT INTO ext_campaigns (id, name) VALUES ($1,$2) ON CONFLICT (id) DO UPDATE SET name = $2', [id, name]);
+  res.json({ ok: true });
+}));
+router.post('/ext/:id/spend', wrap(async (req, res) => {
+  if (!(await db.query('SELECT 1 FROM ext_campaigns WHERE id = $1', [req.params.id])).rows[0]) throw bad('Campanha não cadastrada');
+  const list = Object.entries(req.body.days || {}).slice(0, 60).map(([day, v]) => {
+    const n = v === '' || v == null ? null : Number(String(v).replace(',', '.'));
+    if (!T.isDay(day) || day > T.today() || (n !== null && !(n >= 0 && n < 100000))) throw bad('Valor ou dia inválido');
+    return [day, n];
+  });
+  await db.transaction(async c => {
+    for (const [day, n] of list) {
+      if (n === null) await c.query('DELETE FROM ext_spend WHERE campaign_id = $1 AND day = $2', [req.params.id, day]);
+      else await c.query('INSERT INTO ext_spend (campaign_id, day, spend) VALUES ($1,$2,$3) ON CONFLICT (campaign_id, day) DO UPDATE SET spend = $3', [req.params.id, day, n]);
+    }
+  });
+  res.json({ ok: true });
+}));
+
 // ── BMs (pro filtro) ─────────────────────────────────────────────────────
 router.get('/bms/list', wrap(async (req, res) => {
   const { rows } = await db.query(`

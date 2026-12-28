@@ -705,10 +705,11 @@ const plain = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, 
 async function viewCamp() {
   const per = { today: [ME.today, ME.today], yesterday: [yday(), yday()], d3: [addD(ME.today, -2), ME.today], d7: [addD(ME.today, -6), ME.today] }[cp.period];
   const ask = ++campAsk;
-  const d = await api(`/campaigns?level=${cp.level}&from=${per[0]}&to=${per[1]}${bmQ('&')}`);
+  const [d, ext] = await Promise.all([api(`/campaigns?level=${cp.level}&from=${per[0]}&to=${per[1]}${bmQ('&')}`), api(`/ext?from=${per[0]}&to=${per[1]}`).catch(() => null)]);
   if (ask !== campAsk || view !== 'camp') return; // já pediu outra coisa: não desenha resposta velha
   campGuards = d.guards;
   campData = d;
+  extData = ext;
   sub('O que o Face diz e o que caiu de verdade, lado a lado');
   topRight(bmPicker() + `<div class="seg" role="group" aria-label="Período">${[['today', 'Hoje'], ['yesterday', 'Ontem'], ['d3', '3 dias'], ['d7', '7 dias']].map(([k, l]) => `<button aria-pressed="${cp.period === k}" data-act="cpPeriod" data-v="${k}">${l}</button>`).join('')}</div>`);
   drawCamp();
@@ -720,6 +721,18 @@ function campFiltered() {
   if (!isC && cp.sel.size) rows = rows.filter(r => cp.sel.has(r.campaign_id));
   if (cp.q) { const words = plain(cp.q).split(/\s+/).filter(Boolean); rows = rows.filter(r => { const t = plain([r.name, r.campaign_name, r.account_name, r.bm_name].join(' ')); return words.every(w => t.includes(w)); }); }
   return rows;
+}
+// campanhas de perfil que não integra: vendas pela etiqueta do link, gasto digitado
+let extData = null;
+function extCard() {
+  if (!extData || bmQ('&') || cp.level !== 'campaign') return '';
+  return `<div class="card" style="margin-top:14px"><div class="card-h"><h3>Campanhas de fora</h3><span class="hint">Vendas reais pelo link; o gasto você digita. Não entra no total do dia.</span></div>
+  <div class="tbl-wrap"><table><thead><tr><th class="txt">Campanha</th><th>Gasto</th><th>Visitas</th><th>Vendas reais</th><th>Faturamento real</th><th>Lucro</th><th>ROI real</th><th></th></tr></thead><tbody>
+  ${extData.rows.map(c => `<tr><td class="txt"><span class="cname">${esc(c.name)}<small>${esc(c.id)}${c.missing ? ` · <span class="w">falta o gasto de ${c.missing} ${c.missing === 1 ? 'dia' : 'dias'}</span>` : ''}</small></span></td>
+    <td>${c.spend ? brl(c.spend, 2) : '—'}</td><td>${nf(c.visitors)}</td><td class="real-v">${nf(c.sales)}</td><td class="real-v">${brl(c.revenue, 2)}</td>
+    <td>${c.profit == null ? '—' : `<span class="${c.profit >= 0 ? 'up' : 'down'}">${brl(c.profit, 2)}</span>`}</td><td class="real-v">${c.roi == null ? '—' : f2(c.roi)}</td>
+    <td><button class="budget" data-act="extSpend" data-id="${esc(c.id)}">Digitar gasto ${ic('edit')}</button></td></tr>`).join('')}
+  </tbody></table></div><div style="padding:10px 14px"><button class="linkbtn" data-act="extAdd">${ic('list')}Cadastrar outra campanha de fora</button></div></div>`;
 }
 function drawCamp() {
   const d = campData, isC = cp.level === 'campaign';
@@ -753,7 +766,8 @@ function drawCamp() {
       <td style="width:128px">${days7Chart(c.days7)}</td>
       <td><span class="pill p-${SIG[c.signal][0]}">${SIG[c.signal][1]}</span></td></tr>`).join('')}
   </tbody>${campTotals(rows, d, isC)}</table>` : `<div class="empty">${ic('list')}${cp.quick || cp.q ? 'Nada com esse filtro.' : `Nenhum${isC ? 'a campanha' : ' anúncio'} nesse período.`}</div>`}</div></div>
-  ${rows.length && d.app_sales ? `<p class="faint" style="font-size:12px;margin:0">Vendas reais com etiqueta nessas ${isC ? 'campanhas' : 'anúncios'}: <b>${nf(rows.reduce((a, c) => a + c.sales, 0))}</b> de <b>${nf(d.app_sales)}</b> vendas do app no período. A diferença são vendas sem etiqueta (campanhas antigas sem UTM, quem voltou depois por outro caminho, link compartilhado) — elas entram no total do dia, mas não dá pra saber de qual campanha vieram.</p>` : ''}`;
+  ${rows.length && d.app_sales ? `<p class="faint" style="font-size:12px;margin:0">Vendas reais com etiqueta nessas ${isC ? 'campanhas' : 'anúncios'}: <b>${nf(rows.reduce((a, c) => a + c.sales, 0))}</b> de <b>${nf(d.app_sales)}</b> vendas do app no período. A diferença são vendas sem etiqueta (campanhas antigas sem UTM, quem voltou depois por outro caminho, link compartilhado) — elas entram no total do dia, mas não dá pra saber de qual campanha vieram.</p>` : ''}
+  ${extCard()}`;
   $('#cpQ').oninput = e => { // redesenha e devolve o cursor pro mesmo lugar
     cp.q = e.target.value; const at = e.target.selectionStart;
     drawCamp(); const q = $('#cpQ'); q.focus(); q.setSelectionRange(at, at);
@@ -1275,6 +1289,20 @@ const ACT = {
     const on = c.status === 'ACTIVE';
     sheet({ title: `${on ? 'Desligar' : 'Ligar'} ${esc(c.name)}?`, body: `<p>Gasto no período ${brl(c.spend, 2)} · ROI real ${f2(c.roi)} (Face diz ${f2(c.roi_face)}). A mudança vai pro Face na hora e fica no histórico.</p>`, ok: on ? 'Desligar' : 'Ligar', danger: on,
       onOk: async () => { await api(`/objects/${cp.level}/${c.id}/status`, { body: { action: on ? 'pause' : 'activate' } }); toast(`${c.name} ${on ? 'desligada' : 'ligada'}`); viewCamp(); } });
+  },
+  async extSpend(el) {
+    const id = el.dataset.id;
+    const d = await api(`/ext?from=${addD(ME.today, -6)}&to=${ME.today}`);
+    const c = d.rows.find(x => x.id === id);
+    if (!c) return;
+    sheet({ title: 'Gasto por dia', body: `<p>${esc(c.name)}. Copie o "Valor gasto" do Gerenciador. Dia vazio fica sem ROI.</p>
+      ${[...c.days].reverse().map(x => `<div class="field"><label for="ex${x.day}">${shortDay(x.day)}${x.day === ME.today ? ' (hoje, ainda gastando)' : ''} · ${nf(x.sales)} vendas · ${brl(x.revenue, 2)}</label><input id="ex${x.day}" name="${x.day}" inputmode="decimal" value="${x.spend == null ? '' : x.spend}" placeholder="R$"></div>`).join('')}`, ok: 'Salvar',
+      onOk: async v => { await api(`/ext/${id}/spend`, { body: { days: v } }); toast('Gasto salvo'); viewCamp(); } });
+  },
+  extAdd() {
+    sheet({ title: 'Campanha de fora', body: `<p>Pra campanha de um perfil que não integra. O código é o número da campanha no Gerenciador.</p>
+      <div class="field"><label for="exN">Nome</label><input id="exN" name="name" maxlength="80"></div><div class="field"><label for="exI">Código da campanha</label><input id="exI" name="id" inputmode="numeric"></div>`, ok: 'Cadastrar',
+      onOk: async v => { await api('/ext', { body: v }); toast('Campanha cadastrada'); viewCamp(); } });
   },
   bud(el) {
     const c = campRows[+el.dataset.i];
