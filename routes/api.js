@@ -308,6 +308,7 @@ router.post('/objects/campaign/:id/budget', wrap(async (req, res) => {
 
 // ── CAMPANHAS DE FORA (perfil que não integra) ───────────────────────────
 // vendas/faturamento = etiqueta do link (app_attrib); gasto = digitado. ROI só dos dias com gasto.
+// Campanha que depois entrou pelo token (já está em campaigns) some daqui sozinha.
 router.get('/ext', wrap(async (req, res) => {
   const to = dayParam(req.query.to, T.today());
   const from = dayParam(req.query.from, to);
@@ -318,6 +319,7 @@ router.get('/ext', wrap(async (req, res) => {
     FROM ext_campaigns c CROSS JOIN generate_series($1::date, $2::date, '1 day') AS d(day)
     LEFT JOIN ext_spend s ON s.campaign_id = c.id AND s.day = d.day::date
     LEFT JOIN app_attrib a ON a.kind = 'campaign' AND a.key = c.id AND a.day = d.day::date
+    WHERE NOT EXISTS (SELECT 1 FROM campaigns i WHERE i.id = c.id)
     ORDER BY c.created_at, c.id, d.day`, [from, to]);
   const by = new Map();
   for (const r of rows) {

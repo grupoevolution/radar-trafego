@@ -726,6 +726,7 @@ function campFiltered() {
 let extData = null;
 function extCard() {
   if (!extData || bmQ('&') || cp.level !== 'campaign') return '';
+  if (!extData.rows.length) return `<div style="padding:12px 2px"><button class="linkbtn" data-act="extAdd">${ic('list')}Cadastrar campanha de fora</button></div>`;
   return `<div class="card" style="margin-top:14px"><div class="card-h"><h3>Campanhas de fora</h3><span class="hint">Vendas reais pelo link; o gasto você digita. Não entra no total do dia.</span></div>
   <div class="tbl-wrap"><table><thead><tr><th class="txt">Campanha</th><th>Gasto</th><th>Visitas</th><th>Vendas reais</th><th>Faturamento real</th><th>Lucro</th><th>ROI real</th><th></th></tr></thead><tbody>
   ${extData.rows.map(c => `<tr><td class="txt"><span class="cname">${esc(c.name)}<small>${esc(c.id)}${c.missing ? ` · <span class="w">falta o gasto de ${c.missing} ${c.missing === 1 ? 'dia' : 'dias'}</span>` : ''}</small></span></td>
